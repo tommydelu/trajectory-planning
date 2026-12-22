@@ -1,2 +1,4 @@
 # Core Dump
 *.core
+
+*.tar.xz
