@@ -7,6 +7,8 @@ endif()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
+find_package(rclcpp)
+find_package(geometry_msgs)
 # uncomment the following section in order to fill in
 # further dependencies manually.
 # find_package(<dependency> REQUIRED)
@@ -22,5 +24,9 @@ if(BUILD_TESTING)
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
 endif()
+
+add_executable(scanner src/scan_cubes_pose.cc)
+ament_target_dependencies(scanner rclcpp geometry_msgs)
+install(TARGETS scanner DESTINATION lib/${PROJECT_NAME})
 
 ament_package()

@@ -27,10 +27,17 @@ class CubesPoseScanner: public rclcpp::Node
         }
 
     private:
-        void getCurrentPoseCallback(const geometry_msgs::msg::SharedPtr msg){
-            
+        void getCurrentPoseCallback(const geometry_msgs::msg::Pose::SharedPtr msg){
+            if (!is_current_pose_saved_){
+                current_pose_ = *msg;
+                is_current_pose_saved_ = true;
+                RCLCPP_INFO(this->get_logger(), "CurrentPose was saved successfully!");
+            }
         }
-        rclcpp::Subscription<geometry_msgs::msgs::Pose>::SharedPtr current_pose_sub_;
+
+        rclcpp::Subscription<geometry_msgs::msg::Pose>::SharedPtr current_pose_sub_;
+        bool is_current_pose_saved_ = false;
+        geometry_msgs::msg::Pose current_pose_;
 };
 
 
