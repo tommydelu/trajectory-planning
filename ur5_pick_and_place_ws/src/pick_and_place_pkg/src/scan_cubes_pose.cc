@@ -11,6 +11,7 @@
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------*/
 
 #include <array>
+#include <cstddef>
 #include <math.h>
 #include <memory>
 #include <cmath>
@@ -18,6 +19,8 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/pose.hpp"
+#include "std_msgs/msg/bool.hpp"
+#include "tf2/LinearMath/Quaternion.h" // To transform Attach point orientation to Tip orientation
 
 using std::placeholders::_1;
 
@@ -29,7 +32,9 @@ class CubesPoseScanner: public rclcpp::Node
             // /current_pose is published by Coppelia once per simulation step
             current_pose_sub_ = this->create_subscription<geometry_msgs::msg::Pose>("/current_pose", 10, std::bind(&CubesPoseScanner::getCurrentPoseCallback, this, _1));
              // the first message gives the starting pose, the next ones are used as the "clock" of the trajectory
-
+             desired_pose_pub_ = this->create_publisher<geometry_msgs::msg::Pose>("/desired_pose", 1);
+             // transient_local: a node that subscribes later still receives the last message
+            is_scan_done_pub_ = this->create_publisher<std_msgs::msg::Bool>("/scanning_done", rclcpp::QoS(1).transient_local());
         }
 
     private:
@@ -38,20 +43,39 @@ class CubesPoseScanner: public rclcpp::Node
             // First message: save the starting pose and build the whole trajectory            
             if (!is_current_pose_saved_){
                 current_pose_ = *msg;
+
+                // Get attach point quaterions of type tf2::Quaternion --> trasform into tip quaternions using constant tf --> get back to geometry_msgs::Quaternion
+                tf2::Quaternion attachPoint_ori = {current_pose_.orientation.x, current_pose_.orientation.y, current_pose_.orientation.z, current_pose_.orientation.w};
+                tf2::Quaternion tip_ori = attachPoint_ori * attachPnt_to_tip_ori;
+
+                tip_ori.normalize();
+                q_tip_.x = tip_ori.x();
+                q_tip_.y = tip_ori.y();
+                q_tip_.z = tip_ori.z();
+                q_tip_.w = tip_ori.w();
                 
                 // Add current pose at beginning and at the end of waypoints_
-                waypoints_.push_back(current_pose_.position);
-                waypoints_.insert(waypoints_.begin(), current_pose_.position);
+                std::array<double, 3> current_pose_pos = {current_pose_.position.x, current_pose_.position.y, current_pose_.position.z};
+                waypoints_.push_back(current_pose_pos);
+                waypoints_.insert(waypoints_.begin(), current_pose_pos);
 
                 is_current_pose_saved_ = true;
                 RCLCPP_INFO(this->get_logger(), "CurrentPose was saved successfully!");
 
-
+                // Now that the starting point is known, compute the whole trajectory once
+                buildTrajectory();
             }
+            // Next messages: one simulation step has passed --> publish the next sample
+            else{
+                publishTrajSample();
+            }
+
         }
         
-        // Using trapezoidal profile for the velocity in the time law
-        void buildRectilinearSegment(const std::array<double,3> pi, const std::array<double,3> pf){
+        // This function given an initial and final point, compute a rectilinear path with a trapezoidal time law for the s parameter. For each value of s, a sample is built and pushed back into a resulting structure to store every sample (vector of poses).
+        std::vector<geometry_msgs::msg::Pose> buildRectilinearSegment(const std::array<double,3> &pi, const std::array<double,3> &pf){
+
+            double sc_d  = sc_d_;            
                 
             // Compute length of the segment
             const double dx = pf[0]-pi[0];
@@ -59,39 +83,87 @@ class CubesPoseScanner: public rclcpp::Node
             const double dz = pf[2]-pi[2];
 
             const double segment_len = std::sqrt(dx*dx + dy*dy + dz*dz);
+
+            if (segment_len < 1e-4){ return {}; }
             
-            if (segment_len < (sc_d_*sc_d_)/sc_dd_){
-                sc_d_ = std::sqrt(sc_dd_*segment_len);
+            if (segment_len < (sc_d*sc_d)/sc_dd_){
+                sc_d = std::sqrt(sc_dd_*segment_len);
                 RCLCPP_INFO(this->get_logger(), "Maximum velocity not reached: traingular profile\n");
             }
-            else{
-                double tc = sc_d_/sc_dd_;
-                double tf = (sc_d_*sc_d_ + sc_dd_*segment_len)/(sc_dd_*sc_dd_);
             
-                int N = static_cast<std::size_t>(std::round(tf*Fs_) + 1);
-                std::array<double, 3> tangen_vector = {dx/segment_len, dy/segment_len, dz/segment_len};
-                std::vector<geometry_msgs::msg::Pose> total_segment_poses;
-                total_segment_poses.reserve(N);
-                
-                for(std::size_t k=0; k<N; k++){
-                    double t = k*tf/(N-1);
-                    double s = 0;
-                    // Acc
-                    if (t <= tc){s = sc_d_/(2*tc) * (t*t);}
-                    // Dec
-                    else if (t > tf-tc){s = segment_length - (sc_d_ / (2*tc) ) * ((tf-t)*(tf-t));}
-                    // Const
-                    else{s = sc_d_ * (t- (tc/2) );}
+            double tc = sc_d/sc_dd_;
+            double tf = (sc_d*sc_d + sc_dd_*segment_len)/(sc_d*sc_dd_);
+        
+            std::size_t N = static_cast<std::size_t>(std::round(tf*Fs_) + 1); // Num of samples
+            std::array<double, 3> tangent_vector = {dx/segment_len, dy/segment_len, dz/segment_len};
+            std::vector<geometry_msgs::msg::Pose> total_segment_poses;
+            total_segment_poses.reserve(N);
+            
+            for(std::size_t k=0; k<N; k++){
+                double t = k*tf/(N-1);
+                double s = 0;
+                // Acc
+                if (t <= tc){s = sc_d/(2*tc) * (t*t);}
+                // Dec
+                else if (t > tf-tc){s = segment_len - (sc_d / (2*tc) ) * ((tf-t)*(tf-t));}
+                // Const
+                else{s = sc_d * (t- (tc/2) );}
 
-                    // Set position to the one computed here, set orientation equal to tip orientation                    
-                    geometry_msgs::msg::Pose sample;
-                    sample.position.x = pi[0] + s*tangent_vector[0];
-                    sample.position.y = pi[1] + s*tangent_vector[1];
-                    sample.position.z = pi[2] + s*tangent_vector[2];
+                // Set position to the one computed here, set orientation equal to tip orientation                    
+                geometry_msgs::msg::Pose sample;
+                sample.position.x = pi[0] + s*tangent_vector[0];
+                sample.position.y = pi[1] + s*tangent_vector[1];
+                sample.position.z = pi[2] + s*tangent_vector[2];
+                sample.orientation = q_tip_;
 
-                    total_segment_poses.push_back(sample);
+                total_segment_poses.push_back(sample);
+            }
+            return total_segment_poses;  
+            
+        }
+
+         // This function computes all the segments between consecutive waypoints and puts them one after the other in trajectory_
+        void buildTrajectory(){
+
+            // 6 waypoints --> 5 segments: (0->1), (1->2), (2->3), (3->4), (4->5)
+            for (std::size_t i = 0; i < waypoints_.size()-1; i++){
+                std::vector<geometry_msgs::msg::Pose> segment = buildRectilinearSegment(waypoints_[i], waypoints_[i+1]);
+
+                if (segment.empty()){
+                    continue;
                 }
-                return total_segment_poses;  
+
+                if (i == 0){
+                    trajectory_.insert(trajectory_.end(), segment.begin(), segment.end());
+                }
+                else{
+                    // Skip the first sample: it is equal to the last sample of the previous segment
+                    trajectory_.insert(trajectory_.end(), segment.begin() + 1, segment.end());
+                }
+            }
+
+            RCLCPP_INFO(this->get_logger(), "Trajectory built: %zu samples", trajectory_.size());
+        }
+
+          // Called by currentPoseCallback at every simulation step: publish one sample of the trajectory and move to the next one
+        void publishTrajSample(){
+
+            // Trajectory not built (a segment was not feasible)
+            if (trajectory_.empty()){
+                return;
+            }
+
+            if (idx_ < trajectory_.size()){
+                desired_pose_pub_->publish(trajectory_[idx_]);
+                idx_++;
+            }
+            // Trajectory finished: notify the other nodes only once
+            else if (!isDone_){
+                RCLCPP_INFO(this->get_logger(), "All trajectories have been completed!");
+                std_msgs::msg::Bool done_msg;
+                done_msg.data = true;
+                is_scan_done_pub_->publish(done_msg);
+                isDone_ = true;
             }
         }
 
@@ -105,8 +177,8 @@ class CubesPoseScanner: public rclcpp::Node
 
         geometry_msgs::msg::Pose current_pose_;
 
-        double sc_d_  = 0.0;
-        double sc_dd_ = 0.0;
+        double sc_d_  = 0.1;
+        double sc_dd_ = 0.2;
         // Simulation step = 50 ms --> one sample per simulation step        
         double Fs_ = 20;
 
@@ -117,6 +189,12 @@ class CubesPoseScanner: public rclcpp::Node
                                                         {-0.11, -0.55, 1.144}
                                                         };
         std::vector<geometry_msgs::msg::Pose> trajectory_; // All the samples of all the segments, one after the other
+
+        tf2::Quaternion attachPnt_to_tip_ori {-0.707, 0.707, 0, 0}; // quaternions that bring attach frame into tip frame
+        geometry_msgs::msg::Quaternion q_tip_;
+
+       
+        std::size_t idx_ {0}; // Index of the next sample to publish
 
 };
 
