@@ -1,0 +1,27 @@
+[INFO] [1798556819.095352603] [pick_and_place]: Scan completed, saved poses:
+[INFO] [1798556819.097417278] [pick_and_place]: red: position = [-0.325 -0.600 0.730], orientation = [0.000 -0.000 -0.450 0.893]
+[INFO] [1798556819.098280364] [pick_and_place]: yellow: position = [-0.325 -0.400 0.730], orientation = [-0.000 -0.000 -0.800 0.600]
+[INFO] [1798556819.098360448] [pick_and_place]: green: position = [-0.125 -0.500 0.730], orientation = [-0.000 0.000 -0.689 0.725]
+[INFO] [1798556819.098463365] [pick_and_place]: blue: position = [-0.125 -0.300 0.730], orientation = [0.000 -0.000 0.833 0.553]
+[INFO] [1798556819.098542074] [pick_and_place]: stack target: position = [0.127 -0.675 0.730], orientation = [-0.000 0.000 0.800 -0.600]
+[INFO] [1798556819.102422505] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798556819.102889257] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798556819.103245883] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798556819.103376676] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798556819.103920178] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798556819.104037553] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798556819.104466305] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798556819.104545722] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798556819.104817973] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798556819.104897973] [pick_and_place]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798557101.456903790] [pick_and_place]: All trajectories have been completed!

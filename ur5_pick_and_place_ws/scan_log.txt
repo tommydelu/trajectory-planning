@@ -1,0 +1,3 @@
+[INFO] [1798556727.906185675] [cubes_pose_scanner]: CurrentPose was saved successfully!
+[INFO] [1798556727.909802776] [cubes_pose_scanner]: Trajectory built: 307 samples
+[INFO] [1798556819.094015723] [cubes_pose_scanner]: All trajectories have been completed!
