@@ -29,6 +29,10 @@ endif()
 
 add_executable(scanner src/scan_cubes_pose.cc)
 ament_target_dependencies(scanner rclcpp geometry_msgs std_msgs tf2)
-install(TARGETS scanner DESTINATION lib/${PROJECT_NAME})
+
+add_executable(pick_and_place src/pick_and_place.cc)
+ament_target_dependencies(pick_and_place rclcpp geometry_msgs std_msgs tf2)
+
+install(TARGETS scanner pick_and_place DESTINATION lib/${PROJECT_NAME})
 
 ament_package()

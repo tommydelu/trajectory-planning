@@ -1,27 +1,68 @@
+#include <cstddef>
 #include <functional>
 #include <memory>
+#include <cmath>
+#include <vector>
+#include <array>
 
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/pose.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "tf2/LinearMath/Quaternion.h"
 
 using std::placeholders::_1;
+
+struct Sample
+{
+    geometry_msgs::msg::Pose pose;
+    bool gripper_status;
+};
 
 class PickAndPlace: public rclcpp::Node
 {
     public:
-        PickAndPlace(): Node("pick_and_place"){
-            red_cube_pose_sub_    = this->create_subscription<geometry_msgs::msg::Pose>("/vision/red_cube", 10, std::bind(&PickAndPlace::red_pose_callback, this, _1));
+        PickAndPlace(): Node("pick_and_place")
+        {
+            current_pose_sub_ = this->create_subscription<geometry_msgs::msg::Pose>("/current_pose", 10, std::bind(&PickAndPlace::getCurrentPoseCallback, this, _1));
+            desired_pose_pub_ = this->create_publisher<geometry_msgs::msg::Pose>("/desired_pose", 1);
+            gripper_cmd_pub_  = this->create_publisher<std_msgs::msg::Bool>("/gripper_cmd", 1);
+
+
+            red_cube_pose_sub_    = this->create_subscription<geometry_msgs::msg::Pose>("/vision/red_cube",    10, std::bind(&PickAndPlace::red_pose_callback,    this, _1));
             yellow_cube_pose_sub_ = this->create_subscription<geometry_msgs::msg::Pose>("/vision/yellow_cube", 10, std::bind(&PickAndPlace::yellow_pose_callback, this, _1));
-            green_cube_pose_sub_  = this->create_subscription<geometry_msgs::msg::Pose>("/vision/green_cube", 10, std::bind(&PickAndPlace::green_pose_callback, this, _1));
-            blue_cube_pose_sub_   = this->create_subscription<geometry_msgs::msg::Pose>("/vision/blue_cube", 10, std::bind(&PickAndPlace::blue_pose_callback, this, _1));
-            target_pose_sub_      = this->create_subscription<geometry_msgs::msg::Pose>("/stack_target_pose", 10, std::bind(&PickAndPlace::target_pose_callback, this, _1));
+            green_cube_pose_sub_  = this->create_subscription<geometry_msgs::msg::Pose>("/vision/green_cube",  10, std::bind(&PickAndPlace::green_pose_callback,  this, _1));
+            blue_cube_pose_sub_   = this->create_subscription<geometry_msgs::msg::Pose>("/vision/blue_cube",   10, std::bind(&PickAndPlace::blue_pose_callback,   this, _1));
+            target_pose_sub_      = this->create_subscription<geometry_msgs::msg::Pose>("/stack_target_pose",  10, std::bind(&PickAndPlace::target_pose_callback, this, _1));
 
             // Same QoS of the publisher (transient_local): the message is received even if this node starts after the end of the scan
-            scan_done_sub_ = this->create_subscription<std_msgs::msg::Bool>("/scanning_done", rclcpp::QoS(1).transient_local(), std::bind(&PickAndPlace::scan_done_callback, this, _1));
+            scan_done_sub_        = this->create_subscription<std_msgs::msg::Bool>("/scanning_done", rclcpp::QoS(1).transient_local(), std::bind(&PickAndPlace::scan_done_callback, this, _1));
         }
 
     private:
+
+        tf2::Quaternion getTipOrientation(const geometry_msgs::msg::Quaternion &q)
+        {
+            double yaw = 2*std::atan2(q.z, q.w);                  // angolo del cubo attorno a z
+            yaw = yaw - (M_PI/2)*std::round(yaw/(M_PI/2));        // tolgo i quarti di giro interi
+            tf2::Quaternion cube_ori;
+            cube_ori.setRPY(0, 0, yaw);
+            tf2::Quaternion tip_ori = cube_ori * attachPnt_to_tip_ori;
+            tip_ori.normalize();
+            return tip_ori;
+        }
+
+        void getCurrentPoseCallback(const geometry_msgs::msg::Pose::SharedPtr msg){
+            if (!is_scan_done_){ return; }
+
+            if (!is_trajectory_built_){
+                current_pose_ = *msg;
+                buildTrajectory();
+                is_trajectory_built_ = true;
+            }
+            else{
+                publishTrajSample();
+            }        
+        }
 
         // The poses are saved only during the scan. After it, the camera sees the cubes again while the robot
         // picks them, and publishes new poses (also of the cube in the gripper): they must be ignored.
@@ -30,25 +71,21 @@ class PickAndPlace: public rclcpp::Node
             red_cube_pose_ = *msg;
             is_red_saved_ = true;
         }
-
         void yellow_pose_callback(const geometry_msgs::msg::Pose::SharedPtr msg){
             if (is_scan_done_){ return; }
             yellow_cube_pose_ = *msg;
             is_yellow_saved_ = true;
         }
-
         void green_pose_callback(const geometry_msgs::msg::Pose::SharedPtr msg){
             if (is_scan_done_){ return; }
             green_cube_pose_ = *msg;
             is_green_saved_ = true;
         }
-
         void blue_pose_callback(const geometry_msgs::msg::Pose::SharedPtr msg){
             if (is_scan_done_){ return; }
             blue_cube_pose_ = *msg;
             is_blue_saved_ = true;
         }
-
         void target_pose_callback(const geometry_msgs::msg::Pose::SharedPtr msg){
             if (is_scan_done_){ return; }
             target_pose_ = *msg;
@@ -78,6 +115,162 @@ class PickAndPlace: public rclcpp::Node
                         pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w);
         }
 
+        std::vector<Sample> buildRectilinearSegment(const std::array<double,3> &pi, const std::array<double,3> &pf, const tf2::Quaternion &q_i, const tf2::Quaternion &q_f, bool gripper_closed){
+
+            double sc_d  = sc_d_;            
+                
+            // Compute length of the segment
+            const double dx = pf[0]-pi[0];
+            const double dy = pf[1]-pi[1];
+            const double dz = pf[2]-pi[2];
+
+            const double segment_len = std::sqrt(dx*dx + dy*dy + dz*dz);
+
+            if (segment_len < 1e-4){ return {}; }
+            
+            if (segment_len < (sc_d*sc_d)/sc_dd_){
+                sc_d = std::sqrt(sc_dd_*segment_len);
+                RCLCPP_INFO(this->get_logger(), "Maximum velocity not reached: traingular profile\n");
+            }
+            
+            double tc = sc_d/sc_dd_;
+            double tf = (sc_d*sc_d + sc_dd_*segment_len)/(sc_d*sc_dd_);
+        
+            std::size_t N = static_cast<std::size_t>(std::round(tf*Fs_) + 1); // Num of samples
+            std::array<double, 3> tangent_vector = {dx/segment_len, dy/segment_len, dz/segment_len};
+            std::vector<Sample> total_segment_poses;
+            total_segment_poses.reserve(N);
+            
+            for(std::size_t k=0; k<N; k++){
+                double t = k*tf/(N-1);
+                double s = 0;
+                if (t <= tc){s = sc_d/(2*tc) * (t*t);}
+                else if (t > tf-tc){s = segment_len - (sc_d / (2*tc) ) * ((tf-t)*(tf-t));}
+                else{s = sc_d * (t- (tc/2) );}
+
+                Sample sample;
+                sample.pose.position.x = pi[0] + s*tangent_vector[0];
+                sample.pose.position.y = pi[1] + s*tangent_vector[1];
+                sample.pose.position.z = pi[2] + s*tangent_vector[2];
+
+                tf2::Quaternion q = q_i.slerp(q_f, s/segment_len);
+
+                sample.pose.orientation.x = q.x();
+                sample.pose.orientation.y = q.y();
+                sample.pose.orientation.z = q.z();
+                sample.pose.orientation.w = q.w();
+
+                sample.gripper_status = gripper_closed;
+
+                total_segment_poses.push_back(sample);
+            }
+            return total_segment_poses;  
+            
+        }
+
+        void addWait(bool gripper_closed){
+            Sample last_Sample = trajectory_.back();
+            last_Sample.gripper_status = gripper_closed;
+            for (int i=0; i<20; i++){
+                trajectory_.push_back(last_Sample);
+            }
+        }
+
+        void addPickAndPlace(const geometry_msgs::msg::Pose &cube_pose, int i)
+        {   
+            std::array<double, 3> p_start;
+            tf2::Quaternion q_start;
+            std::array<double, 3> p_above_cube = {cube_pose.position.x, cube_pose.position.y, z_safe_};
+            std::array<double, 3> p_cube = {cube_pose.position.x, cube_pose.position.y, cube_pose.position.z};
+            std::array<double, 3> p_above_stack = {target_pose_.position.x, target_pose_.position.y, z_safe_};
+            std::array<double, 3> p_stack = {target_pose_.position.x, target_pose_.position.y, target_pose_.position.z + 0.05*i};
+
+
+            tf2::Quaternion q_cube = getTipOrientation(cube_pose.orientation);
+            tf2::Quaternion q_stack = getTipOrientation(target_pose_.orientation);
+
+
+            if (i==0){
+                p_start = {current_pose_.position.x, current_pose_.position.y, current_pose_.position.z};
+                q_start = getTipOrientation(current_pose_.orientation);
+            }
+            else{
+                const geometry_msgs::msg::Pose last = trajectory_.back().pose;
+                p_start = {last.position.x, last.position.y, last.position.z};
+                q_start = tf2::Quaternion(last.orientation.x, last.orientation.y, last.orientation.z, last.orientation.w);
+            }
+
+            std::vector<Sample> segment1 = buildRectilinearSegment(p_start, p_above_cube, q_start, q_cube, false);
+            trajectory_.insert(trajectory_.end(), segment1.begin(), segment1.end());
+            
+            std::vector<Sample> segment2 = buildRectilinearSegment(p_above_cube, p_cube, q_cube, q_cube, false);
+            trajectory_.insert(trajectory_.end(), segment2.begin(), segment2.end());
+
+            addWait(true);
+
+            std::vector<Sample> segment3 = buildRectilinearSegment(p_cube, p_above_cube, q_cube, q_cube, true);
+            trajectory_.insert(trajectory_.end(), segment3.begin(), segment3.end());
+
+            std::vector<Sample> segment4 = buildRectilinearSegment(p_above_cube, p_above_stack, q_cube, q_stack, true);
+            trajectory_.insert(trajectory_.end(), segment4.begin(), segment4.end());
+
+            std::vector<Sample> segment5 = buildRectilinearSegment(p_above_stack, p_stack, q_stack, q_stack, true);
+            trajectory_.insert(trajectory_.end(), segment5.begin(), segment5.end());
+
+            addWait(false);
+
+            std::vector<Sample> segment6 = buildRectilinearSegment(p_stack, p_above_stack, q_stack, q_stack, false);
+            trajectory_.insert(trajectory_.end(), segment6.begin(), segment6.end());
+        }
+
+        void buildTrajectory(){
+
+            if (!is_target_saved_){
+                RCLCPP_ERROR(this->get_logger(), "Error, target's position not saved, aborting....");
+                return;
+            }
+            int i = 0;
+            if (is_yellow_saved_){
+                addPickAndPlace(yellow_cube_pose_, i);
+                i++;
+            }
+            if (is_green_saved_){
+                addPickAndPlace(green_cube_pose_, i);
+                i++;
+            }
+            if (is_red_saved_){
+                addPickAndPlace(red_cube_pose_, i);
+                i++;
+            }
+            if (is_blue_saved_){
+                addPickAndPlace(blue_cube_pose_, i);
+                i++;
+            }
+        }
+
+        void publishTrajSample(){
+
+            if (trajectory_.empty()){
+                return;
+            }
+
+            if (idx_ < trajectory_.size()){
+                desired_pose_pub_->publish(trajectory_[idx_].pose);
+
+                std_msgs::msg::Bool gripper_msg;
+                gripper_msg.data = trajectory_[idx_].gripper_status;
+                gripper_cmd_pub_->publish(gripper_msg);
+
+                idx_++;
+            }
+            // Trajectory finished: notify the other nodes only once
+            else if (!isDone_){
+                RCLCPP_INFO(this->get_logger(), "All trajectories have been completed!");
+                isDone_ = true;
+            }
+        }
+       
+        rclcpp::Subscription<geometry_msgs::msg::Pose>::SharedPtr current_pose_sub_;
         rclcpp::Subscription<geometry_msgs::msg::Pose>::SharedPtr red_cube_pose_sub_;
         rclcpp::Subscription<geometry_msgs::msg::Pose>::SharedPtr green_cube_pose_sub_;
         rclcpp::Subscription<geometry_msgs::msg::Pose>::SharedPtr yellow_cube_pose_sub_;
@@ -86,7 +279,13 @@ class PickAndPlace: public rclcpp::Node
         rclcpp::Subscription<geometry_msgs::msg::Pose>::SharedPtr target_pose_sub_;
         rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr scan_done_sub_;
 
+        rclcpp::Publisher<geometry_msgs::msg::Pose>::SharedPtr desired_pose_pub_;
+        rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr gripper_cmd_pub_;
+
+
+
         // Saved poses
+        geometry_msgs::msg::Pose current_pose_;
         geometry_msgs::msg::Pose red_cube_pose_;
         geometry_msgs::msg::Pose yellow_cube_pose_;
         geometry_msgs::msg::Pose green_cube_pose_;
@@ -99,8 +298,20 @@ class PickAndPlace: public rclcpp::Node
         bool is_green_saved_  = false;
         bool is_blue_saved_   = false;
         bool is_target_saved_ = false;
-
+        bool is_trajectory_built_ = false;
         bool is_scan_done_    = false;
+        bool isDone_ = false;
+
+        double sc_d_  = 0.1;
+        double sc_dd_ = 0.2;
+        double Fs_ = 20;
+
+        tf2::Quaternion attachPnt_to_tip_ori {-0.707, 0.707, 0, 0};
+
+        std::vector<Sample> trajectory_;
+        double z_safe_ = 1.05;
+        std::size_t idx_ = 0;
+
 };
 
 int main(int argc, char *argv[]){
