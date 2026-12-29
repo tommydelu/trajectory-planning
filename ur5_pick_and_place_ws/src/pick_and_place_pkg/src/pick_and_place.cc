@@ -1,9 +1,9 @@
-#include <cstddef>
 #include <functional>
 #include <memory>
 #include <cmath>
 #include <vector>
 #include <array>
+#include <algorithm>
 
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/pose.hpp"
@@ -39,6 +39,20 @@ class PickAndPlace: public rclcpp::Node
         }
 
     private:
+
+        // Distance on the table (x,y) between a cube and the target
+        double distFromTarget(const geometry_msgs::msg::Pose &cube){
+            return std::hypot(cube.position.x - target_pose_.position.x, cube.position.y - target_pose_.position.y);
+        }
+
+        // true if the cube is already on the target with the right orientation
+        bool isAlreadyPlaced(const geometry_msgs::msg::Pose &cube){
+            double yaw_cube   = 2*std::atan2(cube.orientation.z, cube.orientation.w);
+            double yaw_target = 2*std::atan2(target_pose_.orientation.z, target_pose_.orientation.w);
+            double diff = yaw_cube - yaw_target;
+            diff = diff - (M_PI/2)*std::round(diff/(M_PI/2));   // a cube rotated by 90 deg is the same
+            return distFromTarget(cube) < 0.005 && std::abs(diff) < 0.05;
+        }
 
         tf2::Quaternion getTipOrientation(const geometry_msgs::msg::Quaternion &q)
         {
@@ -178,11 +192,13 @@ class PickAndPlace: public rclcpp::Node
 
         void addPickAndPlace(const geometry_msgs::msg::Pose &cube_pose, int i)
         {   
+            // Travel height: 10 cm above the point where this cube will be placed
+            const double z_travel = target_pose_.position.z + 0.05*i + 0.10;
             std::array<double, 3> p_start;
             tf2::Quaternion q_start;
-            std::array<double, 3> p_above_cube = {cube_pose.position.x, cube_pose.position.y, z_safe_};
+            std::array<double, 3> p_above_cube = {cube_pose.position.x, cube_pose.position.y, z_travel};
             std::array<double, 3> p_cube = {cube_pose.position.x, cube_pose.position.y, cube_pose.position.z};
-            std::array<double, 3> p_above_stack = {target_pose_.position.x, target_pose_.position.y, z_safe_};
+            std::array<double, 3> p_above_stack = {target_pose_.position.x, target_pose_.position.y, z_travel};
             std::array<double, 3> p_stack = {target_pose_.position.x, target_pose_.position.y, target_pose_.position.z + 0.05*i};
 
 
@@ -190,7 +206,7 @@ class PickAndPlace: public rclcpp::Node
             tf2::Quaternion q_stack = getTipOrientation(target_pose_.orientation);
 
 
-            if (i==0){
+            if (trajectory_.empty()){
                 p_start = {current_pose_.position.x, current_pose_.position.y, current_pose_.position.z};
                 q_start = getTipOrientation(current_pose_.orientation);
             }
@@ -211,12 +227,15 @@ class PickAndPlace: public rclcpp::Node
             std::vector<Sample> segment3 = buildRectilinearSegment(p_cube, p_above_cube, q_cube, q_cube, true);
             trajectory_.insert(trajectory_.end(), segment3.begin(), segment3.end());
 
-            std::vector<Sample> segment4 = buildRectilinearSegment(p_above_cube, p_above_stack, q_cube, q_stack, true);
+            // If the cube is already near the target, segment 4 is too short to rotate: rotate while going down
+            tf2::Quaternion q_descent = q_stack;
+            if (distFromTarget(cube_pose) < 0.05){ q_descent = q_cube; }
+
+            std::vector<Sample> segment4 = buildRectilinearSegment(p_above_cube, p_above_stack, q_cube, q_descent, true);
             trajectory_.insert(trajectory_.end(), segment4.begin(), segment4.end());
 
-            std::vector<Sample> segment5 = buildRectilinearSegment(p_above_stack, p_stack, q_stack, q_stack, true);
+            std::vector<Sample> segment5 = buildRectilinearSegment(p_above_stack, p_stack, q_descent, q_stack, true);
             trajectory_.insert(trajectory_.end(), segment5.begin(), segment5.end());
-
             addWait(false);
 
             std::vector<Sample> segment6 = buildRectilinearSegment(p_stack, p_above_stack, q_stack, q_stack, false);
@@ -229,21 +248,26 @@ class PickAndPlace: public rclcpp::Node
                 RCLCPP_ERROR(this->get_logger(), "Error, target's position not saved, aborting....");
                 return;
             }
+            std::vector<geometry_msgs::msg::Pose> cubes;
+            if (is_yellow_saved_){ cubes.push_back(yellow_cube_pose_); }
+            if (is_green_saved_){  cubes.push_back(green_cube_pose_); }
+            if (is_red_saved_){    cubes.push_back(red_cube_pose_); }
+            if (is_blue_saved_){   cubes.push_back(blue_cube_pose_); }
+
+            // The nearest cube to the target goes first: if it is on the target, it must be moved before the others
+            std::sort(cubes.begin(), cubes.end(),
+                [this](const geometry_msgs::msg::Pose &a, const geometry_msgs::msg::Pose &b){
+                    return distFromTarget(a) < distFromTarget(b);
+                });
+
             int i = 0;
-            if (is_yellow_saved_){
-                addPickAndPlace(yellow_cube_pose_, i);
-                i++;
-            }
-            if (is_green_saved_){
-                addPickAndPlace(green_cube_pose_, i);
-                i++;
-            }
-            if (is_red_saved_){
-                addPickAndPlace(red_cube_pose_, i);
-                i++;
-            }
-            if (is_blue_saved_){
-                addPickAndPlace(blue_cube_pose_, i);
+            for (const auto &cube : cubes){
+                if (i == 0 && isAlreadyPlaced(cube)){
+                    RCLCPP_INFO(this->get_logger(), "A cube is already on the target");
+                }
+                else{
+                    addPickAndPlace(cube, i);
+                }
                 i++;
             }
         }
@@ -302,14 +326,13 @@ class PickAndPlace: public rclcpp::Node
         bool is_scan_done_    = false;
         bool isDone_ = false;
 
-        double sc_d_  = 0.1;
-        double sc_dd_ = 0.2;
+        double sc_d_  = 0.25;
+        double sc_dd_ = 0.5;
         double Fs_ = 20;
 
         tf2::Quaternion attachPnt_to_tip_ori {-0.707, 0.707, 0, 0};
 
         std::vector<Sample> trajectory_;
-        double z_safe_ = 1.05;
         std::size_t idx_ = 0;
 
 };
