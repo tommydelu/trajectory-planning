@@ -177,8 +177,8 @@ class CubesPoseScanner: public rclcpp::Node
 
         geometry_msgs::msg::Pose current_pose_;
 
-        double sc_d_  = 0.1;
-        double sc_dd_ = 0.2;
+        double sc_d_  = 0.25;
+        double sc_dd_ = 0.5;
         // Simulation step = 50 ms --> one sample per simulation step        
         double Fs_ = 20;
 

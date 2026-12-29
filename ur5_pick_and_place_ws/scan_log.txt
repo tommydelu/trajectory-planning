@@ -1,3 +1,5 @@
-[INFO] [1798556727.906185675] [cubes_pose_scanner]: CurrentPose was saved successfully!
-[INFO] [1798556727.909802776] [cubes_pose_scanner]: Trajectory built: 307 samples
-[INFO] [1798556819.094015723] [cubes_pose_scanner]: All trajectories have been completed!
+[INFO] [1798559924.351767737] [cubes_pose_scanner]: CurrentPose was saved successfully!
+[INFO] [1798559924.354829989] [cubes_pose_scanner]: Maximum velocity not reached: traingular profile
+
+[INFO] [1798559924.355145827] [cubes_pose_scanner]: Trajectory built: 152 samples
+[INFO] [1798560005.594465078] [cubes_pose_scanner]: All trajectories have been completed!
